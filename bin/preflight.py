@@ -42,6 +42,7 @@ class OwnPR:
     head_sha: str
     mergeable: bool | None
     area: str | None
+    head_ref: str = ""
     ci_failed: list = field(default_factory=list)
     review: str = "none"
     blocking: list = field(default_factory=list)
@@ -90,7 +91,8 @@ def own_prs(gh: GitHub, cfg: dict) -> list[OwnPR]:
         head = pull["head"]["sha"]
         checks = gh.get(f"/repos/{cfg['upstream']}/commits/{head}/check-runs", per_page=100)
         comments = gh.get(f"/repos/{cfg['upstream']}/issues/{n}/comments", per_page=100)
-        pr = OwnPR(n, pull["title"], head, pull.get("mergeable"), roadmap_line(pull.get("body")))
+        pr = OwnPR(n, pull["title"], head, pull.get("mergeable"), roadmap_line(pull.get("body")),
+                   pull["head"].get("ref", ""))
         pr.ci_failed = sorted(
             c["name"] for c in checks.get("check_runs", [])
             if c["name"].startswith("pr-build") and c.get("conclusion") == "failure"

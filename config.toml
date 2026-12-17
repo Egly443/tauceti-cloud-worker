@@ -31,3 +31,14 @@ claims_repo = "TauCetiProject/tauceti-claims"
 
 # Release files of the closure-only cache mirror (§4.1). Empty until bootstrap creates it.
 mirror_url = ""
+
+# Publishing really pushes and opens PRs only when true (or `run.py end --live`). Keep false
+# until the pilot and the verification conversation are settled.
+publish_live = false
+
+# Push run records, claims and self-test results to the harness repository's runs branch.
+# True in the cloud; false keeps them as local commits (a dry run on a laptop).
+record_runs = false
+
+# Work branches are named <branch_prefix><area>-<target>.
+branch_prefix = "claude/"
