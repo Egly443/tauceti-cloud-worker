@@ -21,6 +21,9 @@ prefer = ["3.1", "3.3", "3.4"]
 area_paths = ["TauCeti/Combinatorics/Ramsey", "TauCeti/Combinatorics/VanDerWaerden.lean",
               "TauCeti/Combinatorics/HalesJewett.lean"]
 
+# The harness repository itself: its `runs` branch holds the run log, claims and self-test.
+harness_repo = "Egly443/tauceti-cloud-worker"
+
 # Upstream repositories (read-only).
 upstream = "TauCetiProject/TauCeti"
 roadmap_repo = "TauCetiProject/TauCetiRoadmap"

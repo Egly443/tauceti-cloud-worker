@@ -169,7 +169,8 @@ def candidates(status_md: str) -> list[Candidate]:
     return found
 
 
-def mark_taken(cands: list[Candidate], open_prs: list[dict], intents: list[dict], lease_refs: list[str]):
+def mark_taken(cands: list[Candidate], open_prs: list[dict], intents: list[dict], lease_refs: list[str],
+               fleet_claims: list[dict] = ()):
     for c in cands:
         for pr in open_prs:
             hit = [i for i in c.identifiers if i in pr["adds"]]
@@ -185,12 +186,19 @@ def mark_taken(cands: list[Candidate], open_prs: list[dict], intents: list[dict]
         for ref in lease_refs:
             if any(i in ref for i in c.identifiers):
                 c.taken_by.append(f"lease {ref}")
+        for claim in fleet_claims:
+            names = set(claim.get("names") or [])
+            if claim["target"] == c.section and (not names or names & set(c.remaining) or not c.identifiers):
+                c.taken_by.append(f"own fleet claim by {claim['run_id']}")
+                c.remaining = [i for i in c.remaining if names and i not in names]
 
 
 # ---- the decision ------------------------------------------------------------------------
 
 
-def decide(cfg: dict, gh: GitHub, mode: str) -> Decision:
+def decide(cfg: dict, gh: GitHub, mode: str, read_claims=None) -> Decision:
+    """`read_claims(open_pr_numbers) -> list` returns our fleet's live claims (claims.py); None
+    skips them (offline replay)."""
     mine = own_prs(gh, cfg)
     notes = []
     for job, test, why in (
@@ -207,7 +215,8 @@ def decide(cfg: dict, gh: GitHub, mode: str) -> Decision:
     own_area = [p for p in mine if p.area == cfg["area"]]
     status = gh.raw(cfg["roadmap_repo"], "main", f"TauCetiRoadmap/{cfg['area']}/STATUS.md")
     cands = candidates(status)
-    mark_taken(cands, open_area, intentions(gh, cfg), leases(cfg, mode))
+    fleet = read_claims({p.number for p in mine}) if read_claims else []
+    mark_taken(cands, open_area, intentions(gh, cfg), leases(cfg, mode), fleet)
     shown = [asdict(c) | {"available": c.available} for c in cands]
     if len(own_area) >= cfg["max_open"]:
         return Decision("nothing", None, f"{len(own_area)} own PRs open in {cfg['area']} (max {cfg['max_open']})",
