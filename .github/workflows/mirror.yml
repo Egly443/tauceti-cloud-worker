@@ -22,11 +22,16 @@ jobs:
     timeout-minutes: 150
     env:
       GH_TOKEN: ${{ github.token }}
-      LAKE_CACHE_DIR: ${{ runner.temp }}/lake-cache
-      MATHLIB_CACHE_DIR: ${{ runner.temp }}/mathlib-cache
-      XDG_CACHE_HOME: ${{ runner.temp }}/xdg
     steps:
       - uses: actions/checkout@v4
+
+      - name: Cache folders (the runner context isn't available in job-level env)
+        run: |
+          {
+            echo "LAKE_CACHE_DIR=$RUNNER_TEMP/lake-cache"
+            echo "MATHLIB_CACHE_DIR=$RUNNER_TEMP/mathlib-cache"
+            echo "XDG_CACHE_HOME=$RUNNER_TEMP/xdg"
+          } >> "$GITHUB_ENV"
 
       - name: Check out TauCeti main (read-only, anonymous)
         run: git clone -q --depth 1 https://github.com/TauCetiProject/TauCeti TauCeti

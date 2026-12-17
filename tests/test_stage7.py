@@ -123,6 +123,16 @@ def test_workflow_parses_and_has_minimal_permissions(name):
 
 
 @pytest.mark.parametrize("name", ["mirror.yml", "publish.yml"])
+def test_workflow_env_uses_only_contexts_github_allows_there(name):
+    """GitHub rejects the whole file if workflow- or job-level env uses runner, steps or matrix."""
+    wf = workflow(name)
+    envs = [wf.get("env", {})] + [job.get("env", {}) for job in wf["jobs"].values()]
+    for env in envs:
+        for value in env.values():
+            assert not re.search(r"\$\{\{\s*(runner|steps|job)\.", str(value)), value
+
+
+@pytest.mark.parametrize("name", ["mirror.yml", "publish.yml"])
 def test_workflow_scripts_exist(name):
     text = (ROOT / ".github/workflows" / name).read_text()
     for ref in set(re.findall(r"(?<![\w./$-])bin/[A-Za-z0-9_.-]+", text)):
