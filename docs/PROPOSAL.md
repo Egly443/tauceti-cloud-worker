@@ -115,12 +115,25 @@ Small and human-reviewed. No Lean in it.
   repositories side by side, and Claude only loads instruction files from its working folder and
   above. So the task prompt starts by reading the harness `AGENTS.md` by path, and Claude works
   from the harness folder, treating the TauCeti checkout as a subfolder it operates on.
-- `procedures/`: **thin wrappers around TauCetiWorker's own `prompts/`** (`roadmap.md`, `fix.md`,
-  `fix-ci.md`, `rebase.md`, `local-verification.md`). These are fetched at run time from
-  TauCetiWorker `main`, so we inherit their review-aligned guidance and don't fork it. The wrapper
-  only adds the cloud specifics: REST instead of GraphQL, lazy verification, the branch prefix.
-- `bin/preflight.py`, `bin/verify-lazy.sh`, `bin/publish.py`, `bin/scoreboard.py`: deterministic
-  helpers, so the model spends its budget on mathematics, not plumbing.
+- `procedures/`: one file per job, named after it (`author.md`, `fix.md`, `fix-ci.md`,
+  `rebase.md`), plus `local-verification.md`. They follow TauCetiWorker's `prompts/` in substance
+  and add the cloud specifics: the run driver, lazy verification, the branch prefix.
+- **`bin/run.py`, the run driver.** It does every fixed step itself, so the model only does the
+  mathematics and can't skip a step:
+  - `run.py begin`: start `prepare.sh` in the background; preflight; the self-test (once per
+    toolchain and Mathlib pin, cached in `selftest.json` on the `runs` branch; a broken verifier
+    ends the run as `verify-broken` before any agent time); claim the target; check out the branch
+    from upstream `main` (or the PR's branch, saving its current description); write the digest.
+  - The agent works from `work/digest.md` and `procedures/<job>.md`, commits, and writes
+    `work/pr-body.md` and `work/publish.json`.
+  - `run.py end`: verify the exact commit, publish, attach the PR to the claim, write the run
+    record. A failed check returns to the agent (at most 3 attempts), then the run gives up and
+    releases the claim. `run.py giveup` records an honest give-up.
+- `bin/preflight.py`, `bin/digest.py`, `bin/verify-lazy.sh`, `bin/publish.py`, `bin/scoreboard.py`,
+  `bin/claims.py`: deterministic helpers, so the model spends its budget on mathematics, not plumbing.
+- **Two switches in `config.toml`:** `publish_live` (really push and open PRs) and `record_runs`
+  (push run records and claims to the `runs` branch). Both start false, so a fresh install is a
+  dry run; the task prompt never passes `--live`.
 - `state/`: nothing. State lives on GitHub (PRs, comments, branches) and in a small `runs` branch
   of this repository for the run log, which is a branch push and therefore allowed.
 - `bin/runlog.py`: a context manager every helper and procedure step runs under. It appends one
