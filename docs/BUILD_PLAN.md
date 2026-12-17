@@ -42,3 +42,10 @@ Stages 2–3 can be built in either order; 4 is independent of 1–3 and can pro
 .venv/bin/python -m pytest -q                 # offline unit tests (default)
 .venv/bin/python -m pytest -q -m live         # anonymous live reads (no token)
 ```
+
+## Status (2026-12-17)
+
+Stages 0–7 built and tested: 216 offline tests, 2 read-only live tests. Stage 8 (end-to-end and
+cloud pilot) is next; see PROPOSAL.md section 10. Since the audit against guiding principle 1
+(PROPOSAL.md 2.1), the self-test is a seconds-long probe rather than a whole verification, and the
+mirror rebuilds daily.

@@ -6,7 +6,7 @@ name: cache mirror
 
 on:
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "17 4 * * *"   # daily; skipped when the newest mirror is already for main
   workflow_dispatch: {}
 
 permissions:

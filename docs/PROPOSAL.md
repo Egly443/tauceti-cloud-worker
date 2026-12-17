@@ -1,4 +1,4 @@
-# A cloud-native Tau Ceti worker: proposal
+# A cloud-native Tau Ceti worker: proposal for review by the Tau Ceti maintainers
 
 **Goal.** Author and maintain Tau Ceti PRs for one roadmap area (here ArithmeticRamseyTheory) from
 a cloud agent environment, at a fraction of the wall-clock and disk cost of the reference
@@ -7,7 +7,37 @@ and it must follow every Tau Ceti rule. The design targets **Claude Code's cloud
 first and also runs on **OpenAI's Codex cloud (from ChatGPT)**: everything except a thin platform
 adapter is shared (section 9).
 
-Status: design only, written 2026-12-17. Section 7 lists the facts that need a pilot run to confirm.
+**Status (2026-12-17):** a working prototype, not yet run in the cloud. Stages 0–7 of
+[BUILD_PLAN.md](BUILD_PLAN.md) are built and pass 216 offline tests plus 2 read-only live tests
+(anonymous GitHub reads; real Lake reading a mirror over localhost). Nothing has been pushed,
+scheduled or published from it. Section 7 lists what only a cloud pilot can confirm; section 10
+lists the work that remains.
+
+---
+
+## 0. Summary for maintainers
+
+**What it is.** A small Python harness that lets one operator contribute to one roadmap area from
+a cloud agent session (Claude Code on the web, or Codex cloud), on a schedule, with no full-library
+cache. Each run does at most one job (rebase, fix CI, answer review, or author one roadmap
+target), and opens or updates a PR from the operator's fork. It is a *client* of the project: it
+adds nothing to TauCeti, TauCetiRoadmap or TauCetiTools, and it goes through the same CI, review
+rubrics and merge queue as every other PR.
+
+**Why.** The reference worker needs the whole compiled library locally (about 60 GB and hours of
+disk work per round on a small host, section 1). A contribution to one area needs Mathlib's cache
+and a handful of TauCeti modules.
+
+**What we would like from you.**
+1. A view on the guiding principle in 2.1: local checks scoped to the change, with the full build
+   left to CI. In particular, whether the evidence each PR states (3.3) is acceptable.
+2. Whether TauCetiWorker could offer a diff-scoped `tauceti verify` mode (2.1, finding A), so
+   external clients don't re-read the whole library to check a 20-line change.
+3. Any rule in section 6 we have missed or misread.
+4. Whether the coordination model (3.4: read the shared claims and intentions, keep our own claims
+   in our own repository) is acceptable for a non-worker client.
+
+The questions are collected in section 11.
 
 ---
 
@@ -79,6 +109,41 @@ Consequences for the design:
    must use reads plus branch-only writes.
 3. Every GitHub interaction has to go through REST. GraphQL is unavailable.
 4. The shared-Mathlib bubblewrap sandbox isn't needed: one VM is one worker.
+
+### 2.1 Guiding principles
+
+1. **No massive local runs; don't duplicate CI.** Every PR already gets Tau Ceti's sandboxed
+   full build, audits and lint in CI. A run does locally only what it needs to be confident the
+   change will pass there: compile the changed modules and their importers from cache, check their
+   axioms and the source guard, and lint the touched modules. Anything whose cost scales with the
+   whole library (a full `lake build`, re-checking 72,000 modules, hydrating the full cache,
+   re-scanning every source file) is CI's job and is not repeated. Where the project's own tool
+   still does whole-library work, the harness records it as a gap and asks for a scoped mode,
+   rather than routing around the project's checks (finding A below).
+2. **The project's rules first.** Roadmap gating, the PR template, no stacking, no human-owned
+   paths, standard axioms only (section 6). The harness enforces these in code before any write.
+3. **Fixed steps are code, judgement is the agent's.** Job choice, claims, verification and
+   publishing are deterministic scripts; the agent writes mathematics and PR text.
+4. **Read-only by default, honest evidence always.** Fresh installs only dry-run
+   (`publish_live = false`). Each PR states exactly what was checked locally and never claims
+   `self-tested`.
+5. **Cheap when idle.** A run with nothing to do ends at preflight, within a minute.
+
+**Audit against principle 1** (prototype as of 2026-12-17):
+
+| Step | What it touches | Duplicates CI? | Decision |
+|---|---|---|---|
+| Mathlib | Prebuilt cache, only what's missing (`lake exe cache get`) | No: CI fetches it too, but this is a download, not a build | Keep |
+| TauCeti | Revision map plus the artifacts the change needs; never the full cache | No | Keep |
+| Agent iteration | `lake env lean <file>` on the files being edited | No | Keep |
+| Final build | Changed modules and their importers (`tauceti verify --lazy-build`) | Partly: CI rebuilds these too, but a failure here saves a CI cycle and a review round | Keep, scoped |
+| Axioms, source guard, lint | Changed modules | Partly, same reason | Keep, scoped |
+| **A. `tauceti verify` whole-tree reads** | It fingerprints every file in the checkout for its evidence store, and its import-header audit (`check-imports.py`) inventories all ~73,000 sources, even in lazy mode | **Yes**: CI runs the import audit on every PR | Gap, measured: about 1 GB read and over 45 minutes on a spinning disk; probably a few minutes on a cloud SSD. Asked upstream for a diff-scoped mode (question 2) rather than bypassing the project's checks |
+| Self-test | Was a full `tauceti verify` on an unchanged checkout | Yes | **Changed:** now a seconds-long probe (entry point and flags, toolchain, cache service, Mathlib cache); cached per toolchain and Mathlib pin |
+| Mirror (`mirror.yml`) | The area's closure only, on a GitHub runner | No | Changed from every 6 hours to **daily**, skipped when the newest mirror is already for `main` |
+| Fallback publisher (`publish.yml`) | Re-verifies the branch on a runner | Repeats the session's own check, not CI's | Kept, but only for platforms that can't open PRs themselves (9.3) |
+| Digest (`git grep` at `main`) | Text search for the target's names | No | Keep (seconds on SSD) |
+| `lake test`, full `lake lint` | Whole library | Yes | **Not run** locally |
 
 ## 3. Architecture
 
@@ -179,14 +244,19 @@ the Claude App on the TauCetiProject org).
   path. If `tauceti verify --lazy-build --json` runs in the VM (the worker CLI is installed by the
   setup script), use it as is. Otherwise `verify-lazy.sh` reproduces its plan: changed modules,
   plus their transitive importers, plus lint modules.
-- **Checks before publishing:** build the plan, the source guard, the axiom check (standard
-  axioms only, no `sorry`), and `lake lint` restricted to touched modules, all run through the
-  repository's own scripts. **The full-library build is left to Tau Ceti's CI**, which runs on
-  every PR regardless. This is the same split TauCeti's PR CI already makes ("PR builds lint only
-  the modules a change touches").
-- **Honesty:** the PR states exactly what was verified locally (for example "lazy build of 5
-  modules, guards, axioms, lint on touched modules"). The harness **never applies `self-tested`**,
-  because that label claims the full `lake build --iofail && lake test && lake lint`.
+- **Checks before publishing:** the project's own `tauceti verify --lazy-build --base <merge-base>
+  --json`, which builds the changed modules and their importers from cache, then runs the source
+  guard, the axiom check (standard axioms only, no `sorry`), the module-system check and lint on
+  the touched modules. **The full-library build, `lake test` and full lint are left to Tau Ceti's
+  CI**, which runs on every PR regardless (principle 1, 2.1). This is the same split TauCeti's PR
+  CI already makes ("PR builds lint only the modules a change touches").
+- **Evidence in the PR:** `publish.py` refuses to publish unless `verify.json` shows every phase
+  passed on this exact commit against the current merge-base. The PR description states what was
+  checked locally, for example: *"Local checks: lazy build of the changed modules and their
+  importers, source guard, axioms, module system, lint on touched modules (`tauceti verify
+  --lazy-build`). Full build, `lake test` and full lint: left to CI."* The harness **never applies
+  `self-tested`**, because that label claims the full `lake build --iofail && lake test && lake
+  lint`.
 - **Timeouts:** set `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` to 2,700,000 ms (45 min).
   This raises both the foreground limit and the background limit, which follows the default once
   it's above 30 minutes. Run verification in the foreground, as TauCetiWorker's prompt asks, which
@@ -287,10 +357,13 @@ timeout 2400 tauceti verify --lazy-build --base "$base" --json > verify.json 2> 
 results go into the run record (§5.2) and the PR's verification note.
 
 **Self-test in preflight.** The Default environment has no setup script, so the self-test lives in
-`preflight.py`: once per TauCeti toolchain and Mathlib pin, it runs the same verify command on an
-unchanged checkout of `upstream/main` (an empty diff) and caches the result in `selftest.json` on
-the harness `runs` branch. Later runs on the same pins just read it. That catches a missing entry
-point, a renamed flag or an unreachable cache host before any agent work. If the self-test fails,
+the run driver: once per TauCeti toolchain and Mathlib pin, `verify-lazy.sh --selftest` probes,
+in seconds, everything a real verification depends on (`tauceti verify --help` lists
+`--lazy-build`, `--base` and `--json`; `lake env lean` runs; Mathlib's cache is installed; the
+cache service answers) and caches the result in `selftest.json` on the harness `runs` branch.
+Later runs on the same pins just read it. That catches a missing entry point, a renamed flag or
+an unreachable cache host before any agent work. It deliberately doesn't run `tauceti verify`
+itself, which would read the whole library (principle 1, 2.1). If the self-test fails,
 the run reports `outcome: verify-broken` without spending agent time. The fallback in pilot question 3 (plain
 `lake` steps reproducing the same plan) is then switched on.
 
@@ -546,8 +619,9 @@ with `MAX_OPEN` raised. The within-fleet claims in `claims.json` keep the two ap
 2. With the four listed hosts allowed, do the caches download without a `host_not_allowed`
    redirect, and do multi-GB downloads stay fast through the proxy's rate limiting?
 3. Does `tauceti verify --lazy-build --base … --json` run standalone in the VM, without the
-   shared-Mathlib sandbox? The preflight self-test of §3.3.1 answers this. If not, use
-   `verify-lazy.sh` with plain `lake`.
+   shared-Mathlib sandbox? The self-test probe only checks its prerequisites; the first real
+   verification in the pilot answers this. If not, use `verify-lazy.sh` with plain `lake`. Also
+   measure how long its whole-tree reads (finding A, 2.1) take on the VM's disk.
 4. Maximum run length of a scheduled task: is ~70 minutes safe? If not, split author rounds into
    "prove" and "verify + publish" runs, handing over through the work branch.
 5. Does the setup-script Mathlib prefetch fit the ~5-minute snapshot budget? If not, prefetch in
@@ -569,8 +643,8 @@ with `MAX_OPEN` raised. The within-fleet claims in `claims.json` keep the two ap
 
 ## 8. Rollout
 
-1. Write the harness (`setup.sh`, `AGENTS.md` plus the one-line `CLAUDE.md`, `.claude/settings.json`,
-   `mirror.yml`, the helpers) and human-review it.
+1. ~~Write the harness and test it offline.~~ Done (stages 0–7). Maintainer review of this
+   proposal and the harness: now.
 2. Run `bootstrap` (§4.1). It creates the harness repository, starts the mirror and creates the
    scheduled task in the Default environment, or in a Tau Ceti environment if one already exists.
    GitHub must already be connected for cloud sessions (a one-time grant at onboarding).
@@ -663,3 +737,58 @@ Codex sources: [Codex cloud](https://learn.chatgpt.com/docs/cloud),
 [env]: https://code.claude.com/docs/en/cloud-environments
 [web]: https://code.claude.com/docs/en/claude-code-on-the-web
 [routines]: https://code.claude.com/docs/en/routines
+
+## 10. Work remaining
+
+**Built and tested offline (stages 0–7):** configuration and the GitHub client; preflight and
+scoreboard reading; the digest; run records and claims; `prepare.sh`, `verify-lazy.sh` and the
+mirror fetcher; `publish.py`; the run driver, the agent's instructions and procedures; the mirror
+builder and workflow, the fallback publisher, bootstrap, the weekly summary, `setup.sh` and the
+README. 216 offline tests, 2 read-only live tests.
+
+**Still to do, in order:**
+
+1. **Maintainer review** of this proposal, the guiding principles and the evidence wording (section
+   11).
+2. **First real lazy verification** through `verify-lazy.sh`. Running now on a 19-line change
+   (`lt_of_mpcSet_pos`); it is the first end-to-end test of the verifier with real tools.
+3. **Local end-to-end dry run (stage 8a):** `run.py begin`, a real commit, `run.py end` with
+   publishing off, on the operator's machine.
+4. **Bootstrap and the first mirror run (8b, steps 1–2):** create the harness repository, run
+   `mirror.yml` once. Settles whether `lake build` downloads the closure on demand, whether the
+   Mathlib cache tool honours the cache folder, and the closure's real size.
+5. **One cloud run with publishing off (8b, step 3):** settles pilot questions 2–9 and 13: cache
+   hosts or mirror, localhost inside the VM, the Bash timeout settings, pushes to the `runs`
+   branch, reading the claims repository, phase timings and run length.
+6. **One supervised live run (8b, step 4):** the first PR opened from a cloud session; settles
+   question 1, or switches to the fallback publisher.
+7. **Hourly schedule (8b, step 5)** with `max_open = 1`; review the weekly summary, then adjust.
+8. **Codex cloud** (section 9): the platform adapter and pilot questions 10–12, after the Claude
+   path is proven.
+9. **If maintainers agree (question 2):** use a diff-scoped `tauceti verify` mode once
+   TauCetiWorker offers one, and drop finding A from the audit in 2.1.
+
+**Known limitations today:**
+- `tauceti verify` still reads the whole source tree (finding A).
+- The mirror's on-demand closure is untested against real Lake on a runner.
+- Claude scheduled tasks can't be created from a plain script: `bootstrap.py` writes the task
+  spec and the operator creates it with `/schedule` in a Claude Code session.
+- Connecting GitHub for cloud sessions is a one-time grant only the operator can make.
+
+## 11. Questions for the Tau Ceti maintainers
+
+1. **Verification split.** Is local evidence of "lazy build of the changed modules and importers,
+   source guard, axioms, module system, lint on touched modules", with the full build left to CI,
+   acceptable for PRs from an external client? Is the PR wording in 3.3 the right way to state it?
+2. **Diff-scoped verify.** Could `tauceti verify` gain a mode that checks only the changed files
+   and their importers, trusting CI's evidence for unchanged `main` (no whole-tree fingerprint, an
+   import audit over changed files only)? It would remove the last whole-library step from external
+   clients and from the worker's own lazy mode.
+3. **Coordination.** The harness reads `tauceti-claims` leases, the intentions board and open PRs,
+   but keeps its own claims in the operator's repository rather than writing leases. Is that
+   acceptable, or would you rather non-worker clients write leases too?
+4. **Cache use.** Is fetching individual artifacts from `cache.taucetiproject.org` (and mirroring
+   an area's closure into a GitHub release, daily) within acceptable use of the cache?
+5. **Rules.** Anything in section 6 missing or misread, in particular around roadmap attribution
+   and the Quality pass?
+

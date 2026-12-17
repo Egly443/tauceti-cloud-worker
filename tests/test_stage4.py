@@ -82,6 +82,7 @@ echo "$(basename "$0") $*" >> "$STUB_LOG"
 """
 
 TAUCETI_STUB = r"""
+if [ "${2:-}" = "--help" ]; then echo "${TAUCETI_HELP:-}"; exit 0; fi
 if [ -n "${LAKE_CONFIG:-}" ]; then cp "$LAKE_CONFIG" "$STUB_DIR/lake.toml.seen"; fi
 if [ -n "${FETCH_FROM_SERVICE:-}" ]; then
   art=$(sed -n 's/^artifactEndpoint = "\(.*\)"/\1/p' "$LAKE_CONFIG")
@@ -204,10 +205,44 @@ def test_missing_mathlib_fetched_in_direct_mode(env):
     assert "lake exe cache get" not in calls(env)
 
 
-def test_selftest_verifies_against_itself(env):
-    r = run("verify-lazy.sh", env, "--selftest", CACHE_SOURCE="direct")
-    assert r.returncode == 0
-    assert verify_json(env)["harness"]["base"] == git(env["checkout"], "rev-parse", "HEAD")
+@pytest.fixture
+def probe_env(env, tmp_path):
+    """A Mathlib build present, a cache service answering on localhost, tauceti with the flags."""
+    import http.server
+    import threading
+    (env["checkout"] / ".lake/packages/mathlib/.lake/build").mkdir(parents=True)
+    site = tmp_path / "site/artifacts/TauCetiProject/TauCeti"
+    site.mkdir(parents=True)
+    (site / "04bdf865d8b37d3d.art").write_bytes(b"x")
+    handler = lambda *a, **k: http.server.SimpleHTTPRequestHandler(*a, directory=str(tmp_path / "site"), **k)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    env["mirror_dir"] = tmp_path / "site"
+    yield env
+    srv.shutdown()
+
+
+def test_selftest_is_a_probe_not_a_verification(probe_env):
+    r = run("verify-lazy.sh", probe_env, "--selftest", CACHE_SOURCE="mirror", MIRROR_DIR=probe_env["mirror_dir"],
+            TAUCETI_HELP="--lazy-build --base --json")
+    assert r.returncode == 0, r.stderr
+    tauceti = [c for c in calls(probe_env) if c.startswith("tauceti ")]
+    assert tauceti == ["tauceti verify --help"]  # never a full `tauceti verify` run
+    h = verify_json(probe_env)["harness"]
+    assert h["outcome"] == "verified" and h["base"] == git(probe_env["checkout"], "rev-parse", "HEAD")
+
+
+def test_selftest_catches_a_missing_flag(probe_env):
+    r = run("verify-lazy.sh", probe_env, "--selftest", CACHE_SOURCE="mirror", MIRROR_DIR=probe_env["mirror_dir"],
+            TAUCETI_HELP="--base --json")
+    assert r.returncode == 2 and "--lazy-build" in r.stderr
+
+
+def test_selftest_catches_missing_mathlib(env, tmp_path):
+    (tmp_path / "m").mkdir()
+    r = run("verify-lazy.sh", env, "--selftest", CACHE_SOURCE="mirror", MIRROR_DIR=tmp_path / "m",
+            TAUCETI_HELP="--lazy-build --base --json", LAKE_EXIT=1)
+    assert r.returncode == 2
 
 
 def test_candidate_failure_exits_1(env):

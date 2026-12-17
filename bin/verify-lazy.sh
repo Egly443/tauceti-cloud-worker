@@ -4,8 +4,10 @@
 # full library build is left to TauCeti's CI.
 #
 # Usage: verify-lazy.sh [--checkout DIR] [--out DIR] [--selftest]
-#   --selftest   verify an unchanged checkout against itself (the preflight self-test): checks
-#                the entry point, flags, cache hosts and toolchain, with no candidate code.
+#   --selftest   the preflight self-test: a seconds-long probe of the entry point and its flags,
+#                the toolchain, the cache service and Mathlib's cache. It deliberately does not
+#                run `tauceti verify`, which reads every source file in the library (guiding
+#                principle 1, PROPOSAL §2.1).
 #
 # Environment:
 #   CACHE_SOURCE     direct | mirror | auto (default: what prepare.sh found, else auto)
@@ -104,6 +106,22 @@ artifactEndpoint = "$art"
 revisionEndpoint = "$rev"
 EOT
 export LAKE_CONFIG="$tmp/lake.toml"
+
+# 5b. Self-test: probe each thing a real verification depends on, without reading the library.
+if [ "$selftest" = 1 ]; then
+  fail() { printf '{"status": "failure", "phases": {"probe": {"status": "failure", "reason": "%s"}}}\n' "$1" > "$out/verify.json"; }
+  help=$("$TAUCETI" verify --help 2>&1) || true
+  for flag in --lazy-build --base --json; do
+    case "$help" in *"$flag"*) ;; *) fail "tauceti verify has no $flag"; broken "tauceti verify has no $flag flag" ;; esac
+  done
+  lake env lean --version >/dev/null 2>&1 || { fail "lake env lean failed"; broken "lake env lean --version failed"; }
+  [ -d .lake/packages/mathlib/.lake/build ] || { fail "no Mathlib build"; broken "Mathlib's cache is not installed"; }
+  curl -s -o /dev/null -m 15 -f -r 0-0 "$art/TauCetiProject/TauCeti/${CACHE_PROBE_HASH:-04bdf865d8b37d3d}.art" \
+    || [ "$source_" = mirror ] || { fail "cache service unreachable"; broken "cache service $art did not answer"; }
+  printf '{"status": "success", "phases": {"probe": {"status": "success"}}}\n' > "$out/verify.json"
+  python3 "$here/verify_result.py" "$out/verify.json" "$source_" "$base" "$(git rev-parse HEAD)"
+  exit $?
+fi
 
 # 6. Verify. The public entry point: `tauceti-local-checks` exists only inside worker rounds.
 set +e
