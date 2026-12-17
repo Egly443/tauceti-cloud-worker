@@ -1,0 +1,25 @@
+# Harness settings. Kept in the repository (not the cloud environment) so the Default
+# environment works too (docs/PROPOSAL.md §4).
+
+# The roadmap area this harness works on (a directory of TauCetiProject/TauCetiRoadmap).
+area = "ArithmeticRamseyTheory"
+
+# The GitHub account that owns the fork and opens the PRs.
+operator = "Egly443"
+
+# The fork the work branches are pushed to.
+fork = "Egly443/tauceti"
+
+# Most open PRs in the area at once, counting PRs from every platform this harness runs on.
+max_open = 2
+
+# Frontier sections to author first, in order (others follow in STATUS.md order).
+prefer = ["3.1", "3.3", "3.4"]
+
+# Upstream repositories (read-only).
+upstream = "TauCetiProject/TauCeti"
+roadmap_repo = "TauCetiProject/TauCetiRoadmap"
+claims_repo = "TauCetiProject/tauceti-claims"
+
+# Release files of the closure-only cache mirror (§4.1). Empty until bootstrap creates it.
+mirror_url = ""
