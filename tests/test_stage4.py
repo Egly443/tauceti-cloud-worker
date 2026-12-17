@@ -319,50 +319,101 @@ def test_prepare_marks_done_even_when_steps_fail(env, tmp_path):
 # ---- mirror-fetch.py ---------------------------------------------------------------------
 
 
-def make_release(root: Path, files: dict, mathlib: dict = (), corrupt=()):
-    """Write flat release files and a manifest. files: layout path -> bytes."""
-    root.mkdir(parents=True, exist_ok=True)
-    manifest = {"version": 1, "rev": "r", "toolchain": "leanprover/lean4:v4.37.0", "files": [], "mathlib": []}
-    for path, data in files.items():
-        asset = path.replace("/", "__")
-        (root / asset).write_bytes(b"tampered" if path in corrupt else data)
-        manifest["files"].append({"asset": asset, "path": path, "sha256": hashlib.sha256(data).hexdigest()})
-    for name, data in dict(mathlib).items():
-        (root / f"ml-{name}").write_bytes(data)
-        manifest["mathlib"].append({"asset": f"ml-{name}", "name": name, "sha256": hashlib.sha256(data).hexdigest()})
-    (root / "manifest.json").write_text(json.dumps(manifest))
-    return manifest
-
+spec2 = importlib.util.spec_from_file_location("mirror_build", BIN / "mirror-build.py")
+mirror_build = importlib.util.module_from_spec(spec2)
+spec2.loader.exec_module(mirror_build)
 
 FILES = {"artifacts/TauCetiProject/TauCeti/aaa.art": b"A",
-         "revisions/TauCetiProject/TauCeti/tc/leanprover--lean4---v4.37.0/r.jsonl": b'"2026"\n["i","aaa.ltar"]\n'}
+         "revisions/TauCetiProject/TauCeti/tc/leanprover--lean4---v4.37.0/r.jsonl": b'"2026"\n["i","aaa.ltar"]\n',
+         "mathlib/m1.ltar": b"M"}
+
+
+def make_release(root: Path, files: dict = FILES, bundle_bytes: int = 1500 * 2**20):
+    """Build a release with mirror-build.py's own packer."""
+    src = root.parent / (root.name + "-src")
+    items = []
+    for layout, data in files.items():
+        p = src / layout.replace("/", "__")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        items.append((p, layout))
+    return mirror_build.pack(items, root, "r", "leanprover/lean4:v4.37.0", bundle_bytes)
 
 
 def test_mirror_rebuilds_layout(tmp_path, served):
-    make_release(tmp_path / "rel", FILES, {"m1.ltar": b"M"})
+    make_release(tmp_path / "rel")
     into, ml = tmp_path / "into", tmp_path / "mathlib"
     res = mirror_fetch.run(served(tmp_path / "rel"), into, ml)
     assert res["fetched"] == 3 and res["failed"] == 0
     for path, data in FILES.items():
-        assert (into / path).read_bytes() == data
-    assert (ml / "m1.ltar").read_bytes() == b"M"
+        dest = ml / "m1.ltar" if path.startswith("mathlib/") else into / path
+        assert dest.read_bytes() == data
     again = mirror_fetch.run(served(tmp_path / "rel"), into, ml)
     assert again["present"] == 3 and again["fetched"] == 0
 
 
-def test_mirror_rejects_tampered_file(tmp_path, served):
-    bad = "artifacts/TauCetiProject/TauCeti/aaa.art"
-    make_release(tmp_path / "rel", FILES, corrupt=[bad])
+def test_mirror_without_mathlib_dir_skips_mathlib(tmp_path, served):
+    make_release(tmp_path / "rel")
+    res = mirror_fetch.run(served(tmp_path / "rel"), tmp_path / "into", None)
+    assert res["fetched"] == 2 and not (tmp_path / "into" / "mathlib").exists()
+
+
+def test_mirror_rejects_tampered_bundle(tmp_path, served):
+    make_release(tmp_path / "rel")
+    b = tmp_path / "rel" / "bundle-000.tar"
+    b.write_bytes(b.read_bytes()[:-10] + b"x" * 10)
+    res = mirror_fetch.run(served(tmp_path / "rel"), tmp_path / "into", None)
+    assert res["failed"] == 1 and "bundle-000.tar: SHA-256 mismatch" in res["failures"][0]
+    assert not (tmp_path / "into" / "artifacts").exists()
+
+
+def test_mirror_rejects_tampered_file_inside_valid_bundle(tmp_path, served):
+    m = make_release(tmp_path / "rel")
+    m["files"][1]["sha256"] = "0" * 64  # the manifest disagrees with the file
+    (tmp_path / "rel" / "manifest.json").write_text(json.dumps(m))
     res = mirror_fetch.run(served(tmp_path / "rel"), tmp_path / "into", None)
     assert res["failed"] == 1 and "SHA-256 mismatch" in res["failures"][0]
-    assert not (tmp_path / "into" / bad).exists()
+
+
+def test_mirror_ignores_unlisted_tar_members(tmp_path, served):
+    import io
+    import tarfile
+    rel = tmp_path / "rel"
+    m = make_release(rel)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:  # a bundle smuggling an extra path
+        for name, data in [("artifacts/TauCetiProject/TauCeti/aaa.art", b"A"), ("../../evil", b"x")]:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    (rel / "bundle-000.tar").write_bytes(buf.getvalue())
+    m["bundles"][0]["sha256"] = hashlib.sha256(buf.getvalue()).hexdigest()
+    m["files"] = [m["files"][1]] if m["files"][1]["path"].startswith("artifacts") else [m["files"][0]]
+    (rel / "manifest.json").write_text(json.dumps(m))
+    res = mirror_fetch.run(served(rel), tmp_path / "into", None)
+    assert res["failed"] == 0 and res["fetched"] == 1
+    assert not (tmp_path / "evil").exists() and not (tmp_path.parent / "evil").exists()
+
+
+def test_pack_splits_into_bundles(tmp_path, served):
+    files = {f"artifacts/TauCetiProject/TauCeti/{i:03d}.art": bytes([i]) * 600 for i in range(10)}
+    m = make_release(tmp_path / "rel", files, bundle_bytes=2000)  # three files per bundle
+    assert len(m["bundles"]) == 4 and {f["bundle"] for f in m["files"]} == {b["asset"] for b in m["bundles"]}
+    res = mirror_fetch.run(served(tmp_path / "rel"), tmp_path / "into", None)
+    assert res["fetched"] == 10
+
+
+def test_pack_refuses_more_than_github_allows(tmp_path):
+    files = {f"artifacts/TauCetiProject/TauCeti/{i:04d}.art": b"xx" for i in range(1000)}
+    with pytest.raises(ValueError, match="1000-file release limit"):
+        make_release(tmp_path / "rel", files, bundle_bytes=2)
 
 
 @pytest.mark.parametrize("path", ["../escape.art", "/etc/passwd", "artifacts/../../x", "other/x.art",
-                                  "artifacts\\..\\x"])
+                                  "artifacts\\..\\x", "artifacts"])
 def test_mirror_refuses_unsafe_paths(path):
     with pytest.raises(mirror_fetch.ManifestError):
-        mirror_fetch.safe_relpath(path, ("artifacts", "revisions"))
+        mirror_fetch.safe_relpath(path)
 
 
 @pytest.mark.parametrize("name", ["../x", "a/b", ".hidden", ""])
@@ -374,7 +425,7 @@ def test_mirror_refuses_unsafe_names(name):
 def test_mirror_bad_manifest_exit_2(tmp_path, served):
     rel = tmp_path / "rel"
     rel.mkdir()
-    (rel / "manifest.json").write_text(json.dumps({"version": 2, "files": []}))
+    (rel / "manifest.json").write_text(json.dumps({"version": 1, "files": []}))
     r = subprocess.run(["python3", str(BIN / "mirror-fetch.py"), "--base", served(rel), "--into", str(tmp_path / "i")],
                        capture_output=True, text=True)
     assert r.returncode == 2 and "version" in r.stderr
@@ -385,7 +436,7 @@ def test_mirror_bad_manifest_exit_2(tmp_path, served):
 
 def test_mirror_then_verify_end_to_end(env, served, tmp_path):
     """prepare.sh fetches the mirror; verify-lazy.sh serves it; the stand-in Lake fetch succeeds."""
-    make_release(tmp_path / "rel", FILES)
+    make_release(tmp_path / "rel")
     r = run("prepare.sh", env, ELAN_LIST="v4.37.0", MIRROR_URL=served(tmp_path / "rel"))
     assert prepare_json(env)["mirror"] == "ok", r.stderr
     r = run("verify-lazy.sh", env, MIRROR_DIR=env["out"] / "mirror",

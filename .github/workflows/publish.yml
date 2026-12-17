@@ -1,0 +1,69 @@
+# Fallback publisher (docs/PROPOSAL.md §9.3): for platforms whose agent can't push or open PRs
+# (Codex cloud, or Claude if the pilot shows the proxy refuses). The agent leaves its work on the
+# fork's branch and its publish.json and pr-body.md under pending/<run_id>/ on this repository's
+# `runs` branch. This job re-verifies the branch from scratch and publishes with publish.py.
+#
+# Trust: the scripts that run with the token come from this repository's default branch, never
+# from the runs branch or the work branch; pending/ supplies only data.
+name: publish pending work
+
+on:
+  push:
+    branches: [runs]
+    paths: ["pending/**"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write   # move pending/<id> to done/<id> on the runs branch
+
+concurrency:
+  group: publish-pending
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Harness scripts from the default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: harness
+
+      - name: Pending work from the runs branch (data only)
+        uses: actions/checkout@v4
+        with:
+          ref: runs
+          path: runs
+
+      - name: Verify and publish each pending entry
+        env:
+          GH_TOKEN: ${{ secrets.TAUCETI_PR_TOKEN }}
+          MIRROR_URL: https://github.com/${{ github.repository }}/releases/latest/download
+        run: |
+          set -u
+          fork=$(python3 -c 'import tomllib; print(tomllib.load(open("harness/config.toml","rb"))["fork"])')
+          for entry in runs/pending/*/; do
+            [ -f "$entry/publish.json" ] || continue
+            id=$(basename "$entry")
+            branch=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["branch"])' "$entry/publish.json")
+            case "$branch" in claude/*) ;; *) echo "::error::$id: branch $branch refused"; continue ;; esac
+            rm -rf TauCeti work && mkdir work
+            git clone -q --branch "$branch" "https://github.com/$fork" TauCeti
+            git -C TauCeti remote add upstream https://github.com/TauCetiProject/TauCeti
+            cp "$entry/publish.json" "$entry/pr-body.md" work/
+            harness/bin/prepare.sh --checkout TauCeti --out work
+            if harness/bin/verify-lazy.sh --checkout TauCeti --out work \
+               && (cd harness && python3 bin/publish.py --checkout ../TauCeti --job ../work/publish.json \
+                                 --verify ../work/verify.json --live); then
+              result=done
+            else
+              result=failed
+            fi
+            mkdir -p "runs/$result"
+            git -C runs mv "pending/$id" "$result/$id"
+          done
+          cd runs
+          git -c user.name=tauceti-cloud-worker -c user.email=tauceti-cloud-worker@users.noreply.github.com \
+            commit -qam "publish pending work" && git push -q origin HEAD:runs || echo "nothing to record"

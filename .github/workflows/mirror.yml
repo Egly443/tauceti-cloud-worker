@@ -1,0 +1,95 @@
+# The closure-only cache mirror (docs/PROPOSAL.md §4.1). GitHub's runners can reach the Lean
+# cache hosts that Claude's Default cloud environment blocks; this copies just what the area
+# needs into a release, which cloud runs can download. Lake can't read a release directly, so
+# runs rebuild the cache layout with bin/mirror-fetch.py and serve it on 127.0.0.1.
+name: cache mirror
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write   # create and prune this repository's mirror releases; nothing else
+
+concurrency:
+  group: cache-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LAKE_CACHE_DIR: ${{ runner.temp }}/lake-cache
+      MATHLIB_CACHE_DIR: ${{ runner.temp }}/mathlib-cache
+      XDG_CACHE_HOME: ${{ runner.temp }}/xdg
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out TauCeti main (read-only, anonymous)
+        run: git clone -q --depth 1 https://github.com/TauCetiProject/TauCeti TauCeti
+
+      - name: Skip if the newest mirror is for this commit
+        id: rev
+        run: |
+          rev=$(git -C TauCeti rev-parse HEAD)
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+          current=$(gh release download -R "$GITHUB_REPOSITORY" -p manifest.json -O - 2>/dev/null \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("rev",""))' || true)
+          if [ "$current" = "$rev" ]; then echo "skip=1" >> "$GITHUB_OUTPUT"; echo "mirror is current"; fi
+
+      - name: Install elan and the toolchain
+        if: steps.rev.outputs.skip != '1'
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat TauCeti/lean-toolchain)"
+
+      - name: Mathlib closure (only the files the area imports, and their imports)
+        if: steps.rev.outputs.skip != '1'
+        working-directory: TauCeti
+        run: |
+          python3 ../bin/mirror-build.py roots --checkout . > ../roots.txt
+          echo "$(wc -l < ../roots.txt) Mathlib roots"
+          xargs -a ../roots.txt lake exe cache get
+
+      - name: TauCeti closure (download the area's dependencies through Lake)
+        if: steps.rev.outputs.skip != '1'
+        working-directory: TauCeti
+        run: |
+          cat > "$RUNNER_TEMP/lake.toml" <<EOT
+          [[cache.service]]
+          name = "tauceti-public"
+          kind = "s3"
+          artifactEndpoint = "https://cache.taucetiproject.org/artifacts"
+          revisionEndpoint = "https://cache.taucetiproject.org/revisions"
+          EOT
+          export LAKE_CONFIG="$RUNNER_TEMP/lake.toml"
+          lake cache get --mappings-only --service=tauceti-public --repo=TauCetiProject/TauCeti
+          lake build $(python3 ../bin/mirror-build.py modules --checkout .) 2>&1 | tee ../build.log
+          if grep -q "Built TauCeti\." ../build.log; then
+            echo "::warning::some TauCeti modules were compiled, not downloaded: the mirror will lack them"
+          fi
+
+      - name: Pack into bundles
+        if: steps.rev.outputs.skip != '1'
+        run: |
+          map=$(find "$LAKE_CACHE_DIR/revisions" -name "${{ steps.rev.outputs.rev }}.jsonl" | head -1)
+          test -n "$map" || { echo "::error::no revision map for ${{ steps.rev.outputs.rev }}"; exit 1; }
+          python3 bin/mirror-build.py pack --lake-cache "$LAKE_CACHE_DIR" --mathlib-cache "$MATHLIB_CACHE_DIR" \
+            --revision-map "$map" --rev "${{ steps.rev.outputs.rev }}" \
+            --toolchain "$(cat TauCeti/lean-toolchain)" --out out
+
+      - name: Publish as the latest release, then prune old mirrors
+        if: steps.rev.outputs.skip != '1'
+        run: |
+          rev=${{ steps.rev.outputs.rev }}
+          tag="mirror-${rev:0:12}"
+          gh release create "$tag" out/* -R "$GITHUB_REPOSITORY" --latest \
+            --title "Cache mirror for TauCeti ${rev:0:12}" \
+            --notes "Closure-only Lean cache for the configured roadmap area. Generated; do not edit."
+          # Runs read releases/latest/download, so there is no gap between old and new.
+          gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName' \
+            | grep '^mirror-' | tail -n +3 | xargs -r -I{} gh release delete {} -R "$GITHUB_REPOSITORY" --yes --cleanup-tag

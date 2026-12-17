@@ -268,8 +268,14 @@ timeout 2400 tauceti verify --lazy-build --base "$base" --json > verify.json 2> 
 > - **Integrity holds.** Lake checks each downloaded artifact against its content hash, so a
 >   tampered mirror file is rejected by Lake itself. `mirror-fetch.py` also checks every file's
 >   SHA-256 against the mirror's manifest and refuses manifest paths that could escape the folder.
-> - **Flat names in the release, a manifest to map them back.** Release files are named flat (for
->   example `art-<hash>.art`), and `manifest.json` records each one's place in the layout.
+> - **Bundles, because a release holds at most 1,000 files.** GitHub caps a release at 1,000 files,
+>   each under 2 GiB (its "About releases" page). A Mathlib closure alone can exceed 1,000 files, so
+>   the files travel in tar bundles of up to 1.5 GiB, and `manifest.json` (version 2) records each
+>   file's place in the layout, its bundle and its SHA-256. `mirror-fetch.py` extracts only the
+>   files the manifest names, checks each one, and ignores anything else in a bundle.
+> - **A stable address.** Each mirror is a release tagged `mirror-<commit>` and marked latest, so
+>   runs download from `…/releases/latest/download/` and never see a gap while a new mirror is
+>   published; the workflow keeps the two newest.
 > - **Mathlib is unaffected.** Mathlib's own cache tool reads `~/.cache/mathlib`, so
 >   `mirror-fetch.py --mathlib` puts the mirror's Mathlib files there and `lake exe cache get` finds
 >   them without a network request.
@@ -395,9 +401,16 @@ repository (`mirror.yml`). GitHub's runners have full internet access. On a sche
 TauCeti's Mathlib pin changes, the workflow:
 
 1. reads TauCeti `main`'s `lake-manifest.json`,
-2. fetches the **closure only**: the Mathlib build outputs the roadmap area's files import, plus
-   TauCeti's revision map and the artifacts of the area's modules and their importers (size to be
-   measured; expected well under the 7.2 GB full Mathlib cache),
+2. fetches the **closure only** (size to be measured; expected well under the 7.2 GB full Mathlib
+   cache):
+   - **Mathlib:** `mirror-build.py roots` follows the import headers from every module under
+     `area_paths` through TauCeti and lists the Mathlib files they import;
+     `lake exe cache get <those files>` fetches them and their own imports only.
+   - **TauCeti:** with `tauceti-public` configured, `lake cache get --mappings-only` then
+     `lake build <the area's modules>` makes Lake download exactly the artifacts of their TauCeti
+     dependencies into a fresh `LAKE_CACHE_DIR`. The workflow warns if Lake compiled a TauCeti
+     module instead of downloading it. (Whether `lake build` downloads on demand this way is
+     confirmed on the workflow's first run.)
 3. publishes them as release assets on the harness repository, tagged by Mathlib commit, under
    flat names with a `manifest.json` mapping each to its place in the `cache.taucetiproject.org`
    layout. (Lake can't read a release directly; see the design-constraint box in §3.3.1.)
@@ -410,7 +423,10 @@ are the same published outputs, only fetched through GitHub, and CI still builds
 the real caches. If the mirror lags behind a Mathlib bump, the run compiles the missing closure from
 source, which is slower but still correct.
 
-**What `bootstrap` does, run once by the new user from any Claude Code session:**
+**What `bootstrap` does, run once by the new user from any Claude Code session** (`bin/bootstrap.py`
+prints the plan; `--live` does it; each step is skipped when already done). One step can't be
+scripted: a plain script can't create a Claude scheduled task, so bootstrap writes
+`work/scheduled-task.json` and the task is created from it with `/schedule` in the same session.
 
 1. Create the harness repository on their account from a template, with `gh`.
 2. Commit `mirror.yml` and run it once.

@@ -29,7 +29,8 @@ upstream = "TauCetiProject/TauCeti"
 roadmap_repo = "TauCetiProject/TauCetiRoadmap"
 claims_repo = "TauCetiProject/tauceti-claims"
 
-# Release files of the closure-only cache mirror (§4.1). Empty until bootstrap creates it.
+# Release download URL of the closure-only cache mirror (§4.1), normally
+# https://github.com/<harness_repo>/releases/latest/download. Empty until bootstrap sets it.
 mirror_url = ""
 
 # Publishing really pushes and opens PRs only when true (or `run.py end --live`). Keep false

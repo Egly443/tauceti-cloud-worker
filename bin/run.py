@@ -75,10 +75,11 @@ def load_state(work: Path) -> dict:
 # ---- steps (each replaceable in tests) ---------------------------------------------------
 
 
-def start_prepare(checkout: Path, work: Path) -> subprocess.Popen:
+def start_prepare(checkout: Path, work: Path, mirror_url: str = "") -> subprocess.Popen:
+    env = dict(os.environ, MIRROR_URL=mirror_url, MIRROR_DIR=str(work / "mirror"))
     return subprocess.Popen([str(BIN / "prepare.sh"), "--checkout", str(checkout), "--out", str(work),
                              "--mark", str(work / "prepare.done")],
-                            stdout=subprocess.DEVNULL, stderr=open(work / "prepare.log", "w"))
+                            env=env, stdout=subprocess.DEVNULL, stderr=open(work / "prepare.log", "w"))
 
 
 def run_verify(checkout: Path, work: Path, selftest: bool = False) -> int:
@@ -138,7 +139,7 @@ def begin(args, cfg) -> int:
     claims = Claims(runs)
     state = {"run_id": log.run_id, "checkout": str(checkout), "verify_attempts": 0}
     if not args.skip_prepare:
-        start_prepare(checkout, work)
+        start_prepare(checkout, work, cfg.get("mirror_url", ""))
     else:
         (work / "prepare.done").touch()
 
