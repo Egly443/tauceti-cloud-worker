@@ -16,6 +16,11 @@ max_open = 2
 # Frontier sections to author first, in order (others follow in STATUS.md order).
 prefer = ["3.1", "3.3", "3.4"]
 
+# Where the area's Lean files live, for the digest's search of existing declarations. Narrow
+# paths keep the search fast; ["TauCeti/*.lean"] searches the whole library.
+area_paths = ["TauCeti/Combinatorics/Ramsey", "TauCeti/Combinatorics/VanDerWaerden.lean",
+              "TauCeti/Combinatorics/HalesJewett.lean"]
+
 # Upstream repositories (read-only).
 upstream = "TauCetiProject/TauCeti"
 roadmap_repo = "TauCetiProject/TauCetiRoadmap"
