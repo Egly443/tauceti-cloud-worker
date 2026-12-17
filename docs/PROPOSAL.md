@@ -210,9 +210,13 @@ if [ "$CACHE_SOURCE" = direct ]; then
   ART=https://cache.taucetiproject.org/artifacts REV=https://cache.taucetiproject.org/revisions
   test -d .lake/packages/mathlib/.lake/build || lake exe cache get
 else
-  # the mirror's release files, served from release-assets.githubusercontent.com
-  ART="$MIRROR_URL/artifacts" REV="$MIRROR_URL/revisions"
-  test -d .lake/packages/mathlib/.lake/build || bin/mirror-fetch.py --mathlib --into .lake
+  # mirror-fetch.py has rebuilt the cache layout in $MIRROR_DIR from the release files;
+  # Lake refuses file:// endpoints, so serve that folder on localhost (see the box below)
+  port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  python3 -m http.server "$port" --bind 127.0.0.1 --directory "$MIRROR_DIR" & server=$!
+  trap 'kill $server' EXIT
+  ART="http://127.0.0.1:$port/artifacts" REV="http://127.0.0.1:$port/revisions"
+  test -d .lake/packages/mathlib/.lake/build || lake exe cache get   # finds the mirror's files locally
 fi
 tmp=$(mktemp -d)
 cat > "$tmp/lake.toml" <<EOT
@@ -226,10 +230,39 @@ export LAKE_CONFIG="$tmp/lake.toml"
 timeout 2400 tauceti verify --lazy-build --base "$base" --json > verify.json 2> verify.log
 ```
 
-In mirror mode the mirror stores TauCeti's revision map and artifacts in the same layout as
-`cache.taucetiproject.org`, so `tauceti verify` and Lake work unchanged; only the endpoint differs.
-Whether Lake accepts a GitHub release-file layout as an `s3`-kind endpoint, or the mirror needs a
-different layout, is pilot question 9.
+> **Design constraint, tested 2026-12-17: Lake can't read the mirror where it's stored.**
+> Two facts rule out pointing Lake's cache service at the mirror directly:
+>
+> 1. **Lake requests nested paths.** An `s3`-kind service fetches
+>    `<artifactEndpoint>/TauCetiProject/TauCeti/<hash>.art` and
+>    `<revisionEndpoint>/TauCetiProject/TauCeti/tc/<toolchain>/<rev>.jsonl` (Lake's
+>    `s3ArtifactUrl`, confirmed against `cache.taucetiproject.org`). **GitHub release files can't
+>    contain slashes,** so a release can't serve that layout, whatever its base URL.
+> 2. **Lake rejects `file://` URLs.** With the layout rebuilt on local disk and the service pointed at
+>    `file://…`, curl reads the file but reports HTTP status 0, and Lake treats that as a failed
+>    download (`failed to download artifact … (status code: 0)`, three retries, then an error).
+>
+> **Consequences for the design:**
+>
+> - **An extra download step.** `mirror-fetch.py` must download every release file and rebuild the
+>   `cache.taucetiproject.org` layout in a local folder (`$MIRROR_DIR`) before verification, so the
+>   mirror can't be streamed on demand as the real cache is. The closure has to be fetched in full,
+>   which makes keeping it small (closure-only) more important.
+> - **A local web server during verification.** `verify-lazy.sh` serves `$MIRROR_DIR` with
+>   `python3 -m http.server` on `127.0.0.1` and points `tauceti-public` there. Tested: Lake then
+>   downloads normally (`downloaded artifact 04bdf865d8b37d3d`). This relies on the cloud VM allowing
+>   loopback connections, which the sandbox proxy shouldn't touch; pilot question 9 confirms it.
+> - **Integrity holds.** Lake checks each downloaded artifact against its content hash, so a
+>   tampered mirror file is rejected by Lake itself. `mirror-fetch.py` also checks every file's
+>   SHA-256 against the mirror's manifest and refuses manifest paths that could escape the folder.
+> - **Flat names in the release, a manifest to map them back.** Release files are named flat (for
+>   example `art-<hash>.art`), and `manifest.json` records each one's place in the layout.
+> - **Mathlib is unaffected.** Mathlib's own cache tool reads `~/.cache/mathlib`, so
+>   `mirror-fetch.py --mathlib` puts the mirror's Mathlib files there and `lake exe cache get` finds
+>   them without a network request.
+>
+> In direct mode (a TauCeti environment allowing the four cache hosts) none of this applies: Lake
+> reads `cache.taucetiproject.org` itself.
 
 `publish.py` reads `verify.json` and refuses to push unless every phase reports success. The phase
 results go into the run record (§5.2) and the PR's verification note.
@@ -352,12 +385,14 @@ TauCeti's Mathlib pin changes, the workflow:
 2. fetches the **closure only**: the Mathlib build outputs the roadmap area's files import, plus
    TauCeti's revision map and the artifacts of the area's modules and their importers (size to be
    measured; expected well under the 7.2 GB full Mathlib cache),
-3. publishes them as release assets on the harness repository, tagged by Mathlib commit, laid out
-   like `cache.taucetiproject.org` so Lake can use them as the `tauceti-public` service.
+3. publishes them as release assets on the harness repository, tagged by Mathlib commit, under
+   flat names with a `manifest.json` mapping each to its place in the `cache.taucetiproject.org`
+   layout. (Lake can't read a release directly; see the design-constraint box in §3.3.1.)
 
 Cloud runs then download from `release-assets.githubusercontent.com`, which the Default environment
-allows: `bin/mirror-fetch.py` unpacks Mathlib's closure into `.lake`, and `verify-lazy.sh` points
-the `tauceti-public` service at the mirror (§3.3.1). Nothing about the mathematics changes: these
+allows: `bin/mirror-fetch.py` downloads the release, checks every file and rebuilds the cache
+layout locally, and `verify-lazy.sh` serves that folder on `127.0.0.1` as the `tauceti-public`
+service, because Lake refuses `file://` URLs (§3.3.1). Nothing about the mathematics changes: these
 are the same published outputs, only fetched through GitHub, and CI still builds everything from
 the real caches. If the mirror lags behind a Mathlib bump, the run compiles the missing closure from
 source, which is slower but still correct.
@@ -494,8 +529,9 @@ with `MAX_OPEN` raised. The within-fleet claims in `claims.json` keep the two ap
    per-run top-up take after a Mathlib bump?
 8. Is TauCetiProject's `embeddings` index usable from the VM for lemma search (5.1 item 4), and
    does it actually beat `exact?` and `grep` in practice?
-9. Mirror mode: does Lake accept the mirror's GitHub release files as the `tauceti-public`
-   endpoint, how big is the area's closure, and how long does `mirror-fetch.py` take?
+9. Mirror mode: does a localhost web server work inside the cloud VM (loopback past the sandbox
+   proxy), how big is the area's closure, and how long does `mirror-fetch.py` take? (Settled
+   locally: Lake can't use the release directly and rejects `file://`; a `127.0.0.1` server works.)
 
 (Questions 10–12 concern Codex and are in 9.6.)
 
