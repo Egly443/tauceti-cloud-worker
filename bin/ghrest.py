@@ -7,6 +7,7 @@ Three modes:
 
 Writes (POST, PATCH, PUT, DELETE) raise WriteRefused unless the client was built with
 allow_writes=True. In dry_run mode an allowed write is recorded in `planned` instead of sent.
+Only an allowed, non-dry-run write in live mode sends a token (GH_TOKEN); reads never do.
 """
 
 from __future__ import annotations
@@ -81,7 +82,24 @@ class GitHub:
         self.planned.append({"method": method, "path": path, "body": body})
         if self.dry_run:
             return {"dry_run": True}
-        raise WriteRefused("live writes are not implemented in tests")  # wired up in publish.py later
+        if self.mode != "live":
+            raise WriteRefused(f"{method} {path}: writes are only sent in live mode")
+        return json.loads(self._send(method, f"{API}{path}", body) or "null")
+
+    def _send(self, method: str, url: str, body: dict | None) -> str:
+        """The one place a token is used: an allowed, non-dry-run write in live mode."""
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        if not token:
+            raise WriteRefused(f"{method} {url}: no GH_TOKEN for a live write")
+        request = urllib.request.Request(url, method=method, data=json.dumps(body or {}).encode(), headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "tauceti-cloud-worker",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read().decode()
 
     # ---- transport ---------------------------------------------------------------------
 

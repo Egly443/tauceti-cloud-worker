@@ -111,4 +111,4 @@ echo "verify $(( $(date +%s) - start ))" >> "$out/verify.timing"
 [ "$rc" = 124 ] && broken "tauceti verify timed out after ${VERIFY_TIMEOUT}s"
 
 # 7. Read the result. Anything but a parsable result is the harness's problem, not the candidate's.
-python3 "$here/verify_result.py" "$out/verify.json" "$source_" "$base"
+python3 "$here/verify_result.py" "$out/verify.json" "$source_" "$base" "$(git rev-parse HEAD)"
