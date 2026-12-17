@@ -53,7 +53,11 @@ if [ "$selftest" = 1 ]; then base=$(git rev-parse HEAD); else base=$(git merge-b
 # 3. Toolchain first, so the verifier's timed `lake env lean --version` probe never downloads.
 command -v elan >/dev/null || broken "elan is not installed"
 command -v "$TAUCETI" >/dev/null || broken "$TAUCETI is not installed"
-elan toolchain install "$(cat lean-toolchain)" >/dev/null 2>&1 || broken "toolchain $(cat lean-toolchain) did not install"
+tc=$(cat lean-toolchain)
+# `elan toolchain install` exits 1 when the toolchain is already installed, so check first.
+if ! elan toolchain list 2>/dev/null | grep -qF "${tc#leanprover/lean4:}"; then
+  elan toolchain install "$tc" >/dev/null 2>&1 || broken "toolchain $tc did not install"
+fi
 
 # 4. Where TauCeti's cache comes from.
 source_=${CACHE_SOURCE:-}

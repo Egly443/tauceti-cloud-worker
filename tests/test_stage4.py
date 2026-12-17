@@ -100,7 +100,10 @@ def env(tmp_path):
     stubs.mkdir()
     log = tmp_path / "stub.log"
     bodies = {
-        "elan": 'case "$1" in toolchain) [ "$2" = list ] && echo "${ELAN_LIST:-}"; exit 0;; esac',
+        # Like real elan: `toolchain install` fails if the toolchain is already installed.
+        "elan": 'if [ "$1 $2" = "toolchain list" ]; then echo "${ELAN_LIST:-}"; exit 0; fi\n'
+                'if [ "$1 $2" = "toolchain install" ]; then case "${ELAN_LIST:-}" in *"${3#leanprover/lean4:}"*) '
+                'echo "error: already installed" >&2; exit 1;; esac; fi\nexit 0',
         "lake": 'exit "${LAKE_EXIT:-0}"',
         "uv": 'exit 0',  # present, so prepare.sh never installs anything for real
         "tauceti": TAUCETI_STUB,
@@ -184,6 +187,12 @@ def test_toolchain_installed_before_verify(env):
     c = calls(env)
     assert c.index("elan toolchain install leanprover/lean4:v4.37.0") < next(
         i for i, x in enumerate(c) if x.startswith("tauceti "))
+
+
+def test_installed_toolchain_is_not_reinstalled(env):
+    r = run("verify-lazy.sh", env, CACHE_SOURCE="direct", ELAN_LIST="leanprover/lean4:v4.37.0")
+    assert r.returncode == 0, r.stderr
+    assert not any(c.startswith("elan toolchain install") for c in calls(env))
 
 
 def test_missing_mathlib_fetched_in_direct_mode(env):
